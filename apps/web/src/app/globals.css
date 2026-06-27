@@ -1,0 +1,39 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-ink-900 text-mist-100 font-body antialiased;
+  }
+}
+
+@layer utilities {
+  /* Subtle grain + radial glow used behind the hero */
+  .hero-glow {
+    background:
+      radial-gradient(
+        ellipse 80% 50% at 50% -10%,
+        rgba(245, 166, 35, 0.15),
+        transparent 70%
+      );
+  }
+
+  .card-hover {
+    transition:
+      transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.4s ease;
+  }
+  .card-hover:hover {
+    transform: translateY(-6px);
+    box-shadow: 0 20px 40px -16px rgba(245, 166, 35, 0.25);
+  }
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

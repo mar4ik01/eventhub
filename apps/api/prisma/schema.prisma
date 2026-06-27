@@ -1,0 +1,300 @@
+// EventHub — Prisma schema
+// Database: PostgreSQL
+// This is the core data model. Every feature (auth, catalog, seat selection,
+// checkout, tickets, reviews, organizer dashboards, admin CMS) maps back here.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────
+// USERS & AUTH
+// ─────────────────────────────────────────────────────────────
+
+enum Role {
+  USER
+  ORGANIZER
+  ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  passwordHash  String?   // null when signed up via OAuth only
+  name          String
+  avatarUrl     String?
+  role          Role      @default(USER)
+  emailVerified Boolean   @default(false)
+
+  // OAuth
+  googleId      String?   @unique
+
+  // Relations
+  organizer     Organizer?
+  orders        Order[]
+  reviews       Review[]
+  favorites     Favorite[]
+  refreshTokens RefreshToken[]
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([role])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  expiresAt DateTime
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// ─────────────────────────────────────────────────────────────
+// ORGANIZERS
+// ─────────────────────────────────────────────────────────────
+
+model Organizer {
+  id          String   @id @default(cuid())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId      String   @unique
+  displayName String
+  bio         String?
+  logoUrl     String?
+  website     String?
+  verified    Boolean  @default(false)
+
+  events      Event[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ─────────────────────────────────────────────────────────────
+// EVENTS & CATALOG
+// ─────────────────────────────────────────────────────────────
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+  COMPLETED
+}
+
+model Category {
+  id     String  @id @default(cuid())
+  name   String  @unique
+  slug   String  @unique
+  icon   String?
+  events Event[]
+}
+
+model Venue {
+  id        String   @id @default(cuid())
+  name      String
+  address   String
+  city      String
+  country   String
+  latitude  Float
+  longitude Float
+  capacity  Int
+  // Seat map definition (rows/sections) stored as JSON for flexibility
+  seatMap   Json?
+
+  events    Event[]
+  seats     Seat[]
+
+  createdAt DateTime @default(now())
+
+  @@index([city])
+}
+
+model Event {
+  id          String      @id @default(cuid())
+  title       String
+  slug        String      @unique
+  description String      @db.Text
+  coverUrl    String?
+  gallery     String[]    @default([])
+  status      EventStatus @default(DRAFT)
+
+  startsAt    DateTime
+  endsAt      DateTime
+
+  // Relations
+  organizer   Organizer   @relation(fields: [organizerId], references: [id])
+  organizerId String
+  category    Category    @relation(fields: [categoryId], references: [id])
+  categoryId  String
+  venue       Venue       @relation(fields: [venueId], references: [id])
+  venueId     String
+
+  ticketTypes TicketType[]
+  seats       Seat[]
+  reviews     Review[]
+  favorites   Favorite[]
+  orderItems  OrderItem[]
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([status, startsAt])
+  @@index([categoryId])
+  @@index([organizerId])
+}
+
+// ─────────────────────────────────────────────────────────────
+// TICKETS & SEATS
+// ─────────────────────────────────────────────────────────────
+
+model TicketType {
+  id          String   @id @default(cuid())
+  event       Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventId     String
+  name        String   // "General", "VIP", "Early bird"
+  priceCents  Int
+  currency    String   @default("USD")
+  quantity    Int      // total available
+  sold        Int      @default(0)
+
+  seats       Seat[]
+  orderItems  OrderItem[]
+
+  @@index([eventId])
+}
+
+enum SeatStatus {
+  AVAILABLE
+  RESERVED // held during checkout (with TTL in Redis)
+  SOLD
+}
+
+model Seat {
+  id           String     @id @default(cuid())
+  venue        Venue      @relation(fields: [venueId], references: [id])
+  venueId      String
+  event        Event      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventId      String
+  ticketType   TicketType @relation(fields: [ticketTypeId], references: [id])
+  ticketTypeId String
+
+  section      String
+  row          String
+  number       String
+  status       SeatStatus @default(AVAILABLE)
+
+  ticket       Ticket?
+
+  @@unique([eventId, section, row, number])
+  @@index([eventId, status])
+}
+
+// ─────────────────────────────────────────────────────────────
+// ORDERS & PAYMENTS
+// ─────────────────────────────────────────────────────────────
+
+enum OrderStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  user            User        @relation(fields: [userId], references: [id])
+  userId          String
+  status          OrderStatus @default(PENDING)
+  totalCents      Int
+  currency        String      @default("USD")
+
+  stripeSessionId String?     @unique
+  stripePaymentId String?
+
+  items           OrderItem[]
+  tickets         Ticket[]
+
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([userId])
+  @@index([status])
+}
+
+model OrderItem {
+  id           String     @id @default(cuid())
+  order        Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId      String
+  event        Event      @relation(fields: [eventId], references: [id])
+  eventId      String
+  ticketType   TicketType @relation(fields: [ticketTypeId], references: [id])
+  ticketTypeId String
+  quantity     Int
+  unitPriceCents Int
+
+  @@index([orderId])
+}
+
+model Ticket {
+  id        String   @id @default(cuid())
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   String
+  seat      Seat?    @relation(fields: [seatId], references: [id])
+  seatId    String?  @unique
+
+  // QR payload — signed token used at the door for validation
+  qrCode    String   @unique
+  checkedIn Boolean  @default(false)
+  checkedInAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+}
+
+// ─────────────────────────────────────────────────────────────
+// REVIEWS & FAVORITES
+// ─────────────────────────────────────────────────────────────
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Review {
+  id        String       @id @default(cuid())
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  event     Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventId   String
+  rating    Int          // 1..5
+  comment   String       @db.Text
+  status    ReviewStatus @default(PENDING)
+
+  createdAt DateTime     @default(now())
+
+  @@unique([userId, eventId])
+  @@index([eventId, status])
+}
+
+model Favorite {
+  id      String @id @default(cuid())
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId  String
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventId String
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, eventId])
+}
